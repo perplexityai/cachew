@@ -81,6 +81,7 @@ type Strategy struct {
 	ctx                   context.Context
 	scheduler             jobscheduler.Scheduler
 	spoolRegistry         *spool.Registry
+	fallback              clientFallback
 	spoolsMu              sync.Mutex
 	spools                map[string]*spool.Group // upload-pack responses per upstream URL, kept until its clone ends
 	tokenManager          *githubapp.TokenManager
@@ -101,7 +102,6 @@ type Strategy struct {
 	wiredOnce            sync.Once
 	ready                atomic.Bool
 	snapshotProbeUntil   atomic.Pointer[time.Time]
-	fallback             clientFallback
 }
 
 func New(
