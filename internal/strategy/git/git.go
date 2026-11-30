@@ -81,7 +81,7 @@ type Strategy struct {
 	ctx                   context.Context
 	scheduler             jobscheduler.Scheduler
 	spoolRegistry         *spool.Registry
-	fallback              clientFallback
+	fallback              *clientFallback
 	spoolsMu              sync.Mutex
 	spools                map[string]*spool.Group // upload-pack responses per upstream URL, kept until its clone ends
 	tokenManager          *githubapp.TokenManager
@@ -181,6 +181,7 @@ func New(
 		ctx:            ctx,
 		scheduler:      scheduler.WithQueuePrefix("git"),
 		spoolRegistry:  spools,
+		fallback:       newClientFallback(),
 		spools:         make(map[string]*spool.Group),
 		snapshotSpools: spools.NewGroup(spool.ReleaseCompleted),
 		tokenManager:   tokenManager,

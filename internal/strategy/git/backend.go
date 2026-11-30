@@ -213,9 +213,16 @@ var errWaitTimedOut = errors.New("timed out waiting for mirror refresh")
 // Refreshes and missing-object fetches run detached from requests, so a
 // cancelled or timed-out client never aborts work other clients are waiting on.
 type clientFallback struct {
-	refreshes      coalescer
-	missingFetches coalescer
+	refreshes      *coalescer
+	missingFetches *coalescer
 	refCheckJobs   sync.Map // One entry per upstream URL prevents duplicate periodic jobs.
+}
+
+func newClientFallback() *clientFallback {
+	return &clientFallback{
+		refreshes:      &coalescer{},
+		missingFetches: &coalescer{},
+	}
 }
 
 // coalescer runs at most one call per key at a time. Callers that arrive while
