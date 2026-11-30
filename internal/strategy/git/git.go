@@ -101,6 +101,7 @@ type Strategy struct {
 	wiredOnce            sync.Once
 	ready                atomic.Bool
 	snapshotProbeUntil   atomic.Pointer[time.Time]
+	fallback             clientFallback
 }
 
 func New(
@@ -399,6 +400,9 @@ func (s *Strategy) scheduleMirrorJobs(repo *gitclone.Repository) {
 	if s.config.RepackInterval > 0 {
 		s.scheduleRepackJobs(repo)
 	}
+	if cfg := s.repositoryFor(repo.UpstreamURL()); cfg.ClientFallback {
+		s.scheduleRefCheckJob(repo, cfg)
+	}
 }
 
 // SetHTTPTransport overrides the HTTP transport used for upstream requests.
@@ -455,6 +459,19 @@ func (s *Strategy) handleRequest(w http.ResponseWriter, r *http.Request) {
 	service := r.URL.Query().Get("service")
 	isReceivePack := service == "git-receive-pack" || strings.HasSuffix(pathValue, "/git-receive-pack")
 
+	if _, ok := s.clientFallbackConfig(host, pathValue); ok {
+		repoName := repositoryName(host, pathValue)
+		switch {
+		case isReceivePack:
+			s.rejectClientFallback(w, r, repoName, clientFallbackWriteDenied, http.StatusForbidden, "read-only mirror; push to the origin")
+		case isGitRequest(pathValue):
+			s.handleGitRequest(w, r, host, pathValue)
+		default:
+			s.rejectClientFallback(w, r, repoName, clientFallbackUnsupported, http.StatusNotFound, "not served by this mirror")
+		}
+		return
+	}
+
 	if isReceivePack {
 		s.metrics.recordRequest(ctx, "receive-pack")
 		logger.DebugContext(ctx, "Forwarding write operation to upstream")
@@ -505,10 +522,17 @@ func (s *Strategy) handleGitRequest(w http.ResponseWriter, r *http.Request, host
 
 	state := repo.State()
 	isInfoRefs := strings.HasSuffix(pathValue, "/info/refs")
+	fallbackConfig, clientFallback := s.clientFallbackConfig(host, pathValue)
 
 	switch state {
 	case gitclone.StateReady:
-		if err := s.serveReadyRepo(w, r, repo, host, pathValue, isInfoRefs); requestTooLarge(err) {
+		serve := s.serveReadyRepo
+		if clientFallback {
+			serve = func(w http.ResponseWriter, r *http.Request, repo *gitclone.Repository, host, pathValue string, isInfoRefs bool) error {
+				return s.serveClientFallback(w, r, repo, fallbackConfig, host, pathValue, isInfoRefs)
+			}
+		}
+		if err := serve(w, r, repo, host, pathValue, isInfoRefs); requestTooLarge(err) {
 			writeRequestTooLarge(w, r)
 		} else if err != nil {
 			logger.ErrorContext(ctx, "Failed to serve from local mirror", "error", err)
@@ -521,6 +545,11 @@ func (s *Strategy) handleGitRequest(w http.ResponseWriter, r *http.Request, host
 			s.scheduler.Submit(repo.UpstreamURL(), "clone", func(ctx context.Context) error {
 				return s.startClone(ctx, repo)
 			})
+		}
+		if clientFallback {
+			s.rejectClientFallback(w, r, repositoryName(host, pathValue), clientFallbackNotReady,
+				http.StatusServiceUnavailable, "mirror not ready; use the origin")
+			return
 		}
 		if err := s.serveWithSpool(w, r, host, pathValue, upstreamURL); requestTooLarge(err) {
 			writeRequestTooLarge(w, r)

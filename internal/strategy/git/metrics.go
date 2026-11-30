@@ -31,6 +31,8 @@ type gitMetrics struct {
 	snapshotServeBandwidth metric.Float64Histogram
 	lfsPhaseDuration       metric.Float64Histogram
 	lfsPhaseBytes          metric.Float64Histogram
+	clientFallbackTotal    metric.Int64Counter
+	mirrorStaleness        metric.Float64Histogram
 }
 
 func newGitMetrics() *gitMetrics {
@@ -54,6 +56,8 @@ func newGitMetrics() *gitMetrics {
 		snapshotServeBandwidth: metrics.NewHistogram(meter, "cachew.git.snapshot_serve_bandwidth_mbps", "MiBy/s", "Per-request snapshot serve throughput in MiB/s, by source and repository", metrics.BandwidthMbpsBuckets()),
 		lfsPhaseDuration:       metrics.NewHistogram(meter, "cachew.git.lfs_phase_duration_seconds", "s", "Duration of an LFS-snapshot generation phase (discover, clone, fetch, archive_upload), by status and repository", metrics.LatencyBuckets()),
 		lfsPhaseBytes:          metrics.NewHistogram(meter, "cachew.git.lfs_phase_bytes", "By", "Bytes processed in an LFS-snapshot generation phase, by phase and repository (e.g. .git/lfs size after fetch)", metrics.ByteBuckets()),
+		clientFallbackTotal:    metrics.NewMetric[metric.Int64Counter](meter, "cachew.git.client_fallback_requests_total", "{requests}", "Git reads for client-fallback repositories by outcome (served, served_after_fetch, missing_commit, stale, not_ready, write_denied, unsupported) and repository"),
+		mirrorStaleness:        metrics.NewHistogram(meter, "cachew.git.mirror_staleness_seconds", "s", "Time since a client-fallback mirror last matched upstream, sampled on ref advertisement", metrics.LatencyBuckets()),
 	}
 }
 
@@ -182,4 +186,17 @@ func (m *gitMetrics) recordLFSPhaseBytes(ctx context.Context, repo, phase string
 		attribute.String("repository", repo),
 		attribute.String("phase", phase),
 	))
+}
+
+// recordClientFallback records how a client-fallback repository answered a Git request.
+// Every outcome other than served and served_after_fetch sends the client to the origin.
+func (m *gitMetrics) recordClientFallback(ctx context.Context, outcome, repo string) {
+	m.clientFallbackTotal.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("outcome", outcome),
+		attribute.String("repository", repo),
+	))
+}
+
+func (m *gitMetrics) recordMirrorStaleness(ctx context.Context, repo string, staleness time.Duration) {
+	m.mirrorStaleness.Record(ctx, staleness.Seconds(), metric.WithAttributes(attribute.String("repository", repo)))
 }

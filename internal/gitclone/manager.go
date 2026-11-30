@@ -95,6 +95,7 @@ type Repository struct {
 	lastFetch          time.Time
 	lastRefCheck       time.Time
 	refCheckValid      bool
+	lastSync           time.Time
 	fetchSem           chan struct{}
 	credentialProvider CredentialProvider
 }
@@ -372,6 +373,85 @@ func (r *Repository) setLastFetch(at time.Time) {
 	r.metaMu.Lock()
 	defer r.metaMu.Unlock()
 	r.lastFetch = at
+	if at.After(r.lastSync) {
+		r.lastSync = at
+	}
+}
+
+// LastSync reports when the mirror was last known to match upstream: the later
+// of the last successful fetch and the start of the last up-to-date
+// BehindUpstream check.
+func (r *Repository) LastSync() time.Time {
+	r.metaMu.Lock()
+	defer r.metaMu.Unlock()
+	return r.lastSync
+}
+
+// BehindUpstream reports whether any upstream ref under one of prefixes differs
+// from the mirror. An up-to-date result advances LastSync. Unlike
+// EnsureRefsUpToDate it ignores branches outside prefixes, so a busy repository
+// is not perpetually stale, and it never uses the shared ref-check cache.
+func (r *Repository) BehindUpstream(ctx context.Context, prefixes []string) (bool, error) {
+	if len(prefixes) == 0 {
+		return false, errors.New("no ref prefixes to compare")
+	}
+	checkedAt := time.Now()
+	localRefs, err := r.GetLocalRefs(ctx)
+	if err != nil {
+		return false, errors.Wrap(err, "get local refs")
+	}
+
+	lsCtx, cancel := context.WithTimeout(ctx, r.config.LsRemoteTimeout)
+	defer cancel()
+	upstreamRefs, err := r.GetUpstreamRefs(lsCtx, lsRemotePatterns(prefixes)...)
+	if err != nil {
+		return false, errors.Wrap(err, "get upstream refs")
+	}
+
+	matched := false
+	for ref, upstreamSHA := range upstreamRefs {
+		if strings.HasSuffix(ref, "^{}") || !hasAnyPrefix(ref, prefixes) {
+			continue
+		}
+		matched = true
+		if localRefs[ref] != upstreamSHA {
+			return true, nil
+		}
+	}
+	// A prefix that matches nothing upstream would otherwise report the
+	// mirror fresh forever.
+	if !matched {
+		return false, errors.Errorf("no upstream refs match %v", prefixes)
+	}
+
+	r.metaMu.Lock()
+	if checkedAt.After(r.lastSync) {
+		r.lastSync = checkedAt
+	}
+	r.metaMu.Unlock()
+	return false, nil
+}
+
+func hasAnyPrefix(ref string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(ref, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// lsRemotePatterns turns ref prefixes into ls-remote patterns so protocol v2
+// servers only advertise the refs being compared.
+func lsRemotePatterns(prefixes []string) []string {
+	patterns := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		if strings.HasSuffix(prefix, "/") {
+			prefix += "*"
+		}
+		patterns = append(patterns, prefix)
+	}
+	return patterns
 }
 
 func (r *Repository) NeedsFetch(fetchInterval time.Duration) bool {
@@ -1070,9 +1150,10 @@ func (r *Repository) GetLocalRefs(ctx context.Context) (map[string]string, error
 	return ParseGitRefs(output), nil
 }
 
-func (r *Repository) GetUpstreamRefs(ctx context.Context) (map[string]string, error) {
-	// #nosec G204 - r.upstreamURL is controlled by us
-	cmd, err := r.GitCommand(ctx, "ls-remote", r.upstreamURL)
+// GetUpstreamRefs lists upstream refs, limited to patterns when any are given.
+func (r *Repository) GetUpstreamRefs(ctx context.Context, patterns ...string) (map[string]string, error) {
+	// #nosec G204 - r.upstreamURL and patterns are controlled by us
+	cmd, err := r.GitCommand(ctx, append([]string{"ls-remote", r.upstreamURL}, patterns...)...)
 	if err != nil {
 		return nil, errors.Wrap(err, "create git command")
 	}
