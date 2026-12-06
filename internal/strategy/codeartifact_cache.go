@@ -195,10 +195,11 @@ func (c *CodeArtifact) streamAndCache(
 
 	fillCtx, cancelFill := httputil.CacheFillContext(r.Context())
 	defer cancelFill()
-	writer, err := c.cache.Create(fillCtx, c.cacheKey(r), cacheHeaders, ttl, createOptions...)
+	key := c.cacheKey(r)
+	writer, err := c.cache.Create(fillCtx, key, cacheHeaders, ttl, createOptions...)
 	if err != nil {
 		c.metric.recordCache(r.Context(), codeArtifactCacheWriteFailure, codeArtifactCacheTierAll)
-		c.logger.ErrorContext(r.Context(), "Failed to create CodeArtifact cache entry", "error", err)
+		c.logger.ErrorContext(r.Context(), "Failed to create CodeArtifact cache entry", "cache_key", key.String(), "error", err)
 		c.streamOriginBody(w, r, resp.Body)
 		return
 	}
@@ -217,7 +218,7 @@ func (c *CodeArtifact) streamAndCache(
 		abortErr := writer.Abort(abortCause)
 		c.metric.recordCache(r.Context(), codeArtifactCacheWriteFailure, codeArtifactCacheTierAll)
 		if err := errors.Join(cacheCopy.err, abortErr); err != nil {
-			c.logger.ErrorContext(r.Context(), "Failed to cache complete CodeArtifact response", "error", err)
+			c.logger.ErrorContext(r.Context(), "Failed to cache complete CodeArtifact response", "cache_key", key.String(), "error", err)
 		}
 		if copyErr != nil {
 			c.abortStream(w, r, reader, streamBytesWritten(w, written), started, copyErr)
@@ -226,7 +227,7 @@ func (c *CodeArtifact) streamAndCache(
 	}
 	if err := writer.Close(); err != nil {
 		c.metric.recordCache(r.Context(), codeArtifactCacheWriteFailure, codeArtifactCacheTierAll)
-		c.logger.ErrorContext(r.Context(), "Failed to commit CodeArtifact cache entry", "error", err)
+		c.logger.ErrorContext(r.Context(), "Failed to commit CodeArtifact cache entry", "cache_key", key.String(), "error", err)
 		return
 	}
 	c.metric.recordCache(r.Context(), codeArtifactCacheStored, codeArtifactCacheTierAll)

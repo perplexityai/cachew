@@ -405,7 +405,7 @@ func (s *S3) writeMeta(ctx context.Context, namespace Namespace, key Key, meta s
 		ContentType: "application/json",
 	})
 	if err != nil {
-		return errors.Wrap(err, "put metadata object")
+		return s3RequestError("put metadata object "+objectName, err)
 	}
 	return nil
 }
@@ -624,6 +624,11 @@ func (w *s3Writer) Close() error {
 
 	// Wait for upload to complete and get any error
 	if err := <-w.errCh; err != nil {
+		// A cancel can land after S3 committed the upload, which then fails
+		// with context.Canceled. Remove that object as for any aborted write.
+		if w.ctx.Err() != nil {
+			return errors.Join(err, w.removeUncommitted())
+		}
 		return err
 	}
 
@@ -672,7 +677,7 @@ func (w *s3Writer) removeUncommitted() error {
 	objectName := w.s3.keyToPath(w.namespace, w.key)
 	objInfo, err := w.s3.client.StatObject(ctx, w.s3.config.Bucket, objectName, minio.StatObjectOptions{})
 	if err != nil {
-		if minio.ToErrorResponse(err).Code == s3ErrNoSuchKey {
+		if resp, ok := errors.AsType[minio.ErrorResponse](err); ok && resp.Code == s3ErrNoSuchKey {
 			return nil
 		}
 		return errors.Errorf("failed to stat uncommitted S3 data object %s: %w", objectName, err)
@@ -719,13 +724,41 @@ func (w *s3Writer) upload(pr *io.PipeReader, r io.Reader) {
 		-1,
 		opts,
 	)
+	if resp, ok := errors.AsType[minio.ErrorResponse](err); ok && resp.Code == minio.NoSuchUpload && w.committedByThisWriter(objectName) {
+		err = nil
+	}
 	if err != nil {
-		uploadErr = errors.Errorf("failed to put object: %w", withCancelCause(w.ctx, err))
+		uploadErr = s3RequestError("failed to put object "+objectName, withCancelCause(w.ctx, err))
 		w.errCh <- uploadErr
 		return
 	}
 
 	w.errCh <- nil
+}
+
+// committedByThisWriter reports whether the stored object carries this
+// writer's tag. minio-go retries a CompleteMultipartUpload that fails with a
+// 5xx, so when S3 commits the first attempt but still returns an error, the
+// retry reports NoSuchUpload for an upload that succeeded. The tag is unique
+// per writer, so a match proves the object is this upload and an interleaved
+// writer's object is never adopted. Close removes the object of any cancelled
+// write, including one cancelled after adoption, so a cancelled write never
+// reads as committed. The Stat on w.ctx and the final ctx check add defence in
+// depth and stop a cancelled write from waiting out the Stat timeout.
+func (w *s3Writer) committedByThisWriter(objectName string) bool {
+	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+	defer cancel()
+	objInfo, err := w.s3.client.StatObject(ctx, w.s3.config.Bucket, objectName, minio.StatObjectOptions{})
+	return err == nil && objInfo.UserMetadata[s3TagMetadataKey] == w.tag && w.ctx.Err() == nil
+}
+
+// s3RequestError wraps err with the S3 request ID, if any, so a logged
+// failure can be matched to S3's server-side records.
+func s3RequestError(msg string, err error) error {
+	if resp, ok := errors.AsType[minio.ErrorResponse](err); ok && resp.RequestID != "" {
+		return errors.Errorf("%s (S3 request ID %s): %w", msg, resp.RequestID, err)
+	}
+	return errors.Errorf("%s: %w", msg, err)
 }
 
 // Namespace creates a namespaced view of the S3 cache.
