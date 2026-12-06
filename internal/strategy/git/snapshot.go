@@ -338,7 +338,9 @@ func (s *Strategy) generateAndUploadMirrorSnapshot(ctx context.Context, repo *gi
 				skipped = true
 				return nil
 			}
-			return snapshot.Create(ctx, s.cache, cacheKey, repo.Path(), 0, excludePatterns, s.config.ZstdThreads)
+			// The seed is restored only from shared storage, so local tiers would
+			// spend disk and memory on a copy nothing reads.
+			return snapshot.Create(ctx, cache.Authoritative(s.cache), cacheKey, repo.Path(), 0, excludePatterns, s.config.ZstdThreads)
 		})
 	}); err != nil {
 		return "", errors.Wrap(err, "create mirror snapshot")

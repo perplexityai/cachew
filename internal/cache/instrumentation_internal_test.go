@@ -90,3 +90,41 @@ func TestObservedWriterKeepsPendingReads(t *testing.T) {
 	assert.Equal(t, "artifact", string(p))
 	assert.NoError(t, errors.Join(w.Close(), r.Close()))
 }
+
+func TestAuthoritativeWriteReportsSharedTier(t *testing.T) {
+	previous := otel.GetMeterProvider()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	otel.SetMeterProvider(provider)
+	defer func() { otel.SetMeterProvider(previous); assert.NoError(t, provider.Shutdown(context.Background())) }()
+	_, ctx := logging.Configure(t.Context(), logging.Config{})
+	ctx = metrics.NewArtifactMetrics().WithRequest(ctx, "host", "registry.example", true)
+	local, err := NewMemory(ctx, MemoryConfig{MaxTTL: time.Hour})
+	assert.NoError(t, err)
+	shared, err := NewMemory(ctx, MemoryConfig{MaxTTL: time.Hour})
+	assert.NoError(t, err)
+	c := MaybeNewTiered(ctx, []Cache{local, shared}, metadatadb.New(ctx, metadatadb.NewMemoryBackend()))
+	defer c.Close()
+
+	w, err := Authoritative(c).Create(ctx, NewKey("seed"), nil, time.Hour)
+	assert.NoError(t, err)
+	_, err = w.Write([]byte("seed"))
+	assert.NoError(t, err)
+	assert.NoError(t, w.Close())
+
+	var data metricdata.ResourceMetrics
+	assert.NoError(t, reader.Collect(t.Context(), &data))
+	var tiers []int64
+	for _, scope := range data.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if m.Name != "cachew.cache.tier_writes" {
+				continue
+			}
+			for _, point := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				tier, _ := point.Attributes.Value("tier")
+				tiers = append(tiers, tier.AsInt64())
+			}
+		}
+	}
+	assert.Equal(t, []int64{1}, tiers, "a write that skips the local tier must be attributed to the shared tier")
+}

@@ -904,7 +904,7 @@ func (s *Strategy) tryRestoreSnapshot(ctx context.Context, repo *gitclone.Reposi
 
 	logger := logging.FromContext(ctx)
 
-	if err := snapshot.Restore(ctx, s.cache, cacheKey, restoreDest, s.config.ZstdThreads); err != nil {
+	if err := snapshot.Restore(ctx, cache.Authoritative(s.cache), cacheKey, restoreDest, s.config.ZstdThreads); err != nil {
 		return errors.Wrap(err, "restore mirror snapshot")
 	}
 	logger.InfoContext(ctx, "Mirror snapshot extracted", "upstream", repo.UpstreamURL(), "path", restoreDest)

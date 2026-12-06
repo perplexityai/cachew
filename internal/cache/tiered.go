@@ -53,6 +53,8 @@ func MaybeNewTiered(ctx context.Context, caches []Cache, metadata *metadatadb.St
 
 type authoritativeCache struct {
 	Cache
+	// tier is the wrapped cache's index in its tiered cache, for write metrics.
+	tier int
 }
 
 func (c authoritativeCache) Open(ctx context.Context, key Key, opts ...Option) (io.ReadCloser, http.Header, error) {
@@ -77,7 +79,7 @@ func (c authoritativeCache) Stat(ctx context.Context, key Key, opts ...Option) (
 
 func (c authoritativeCache) Create(ctx context.Context, key Key, headers http.Header, ttl time.Duration, opts ...Option) (Writer, error) {
 	w, err := c.Cache.Create(ctx, key, headers, ttl, opts...)
-	return observeWriter(ctx, c.Cache, 0, w, err), err
+	return observeWriter(ctx, c.Cache, c.tier, w, err), err
 }
 
 func (c authoritativeCache) Invalidate(context.Context, Key) error {
@@ -85,7 +87,7 @@ func (c authoritativeCache) Invalidate(context.Context, Key) error {
 }
 
 func (c authoritativeCache) Namespace(namespace Namespace) Cache {
-	return authoritativeCache{Cache: c.Cache.Namespace(namespace)}
+	return authoritativeCache{Cache: c.Cache.Namespace(namespace), tier: c.tier}
 }
 
 func (c authoritativeCache) Ready() bool {
@@ -362,6 +364,25 @@ func (t Tiered) AuthoritativeStat(ctx context.Context, key Key, opts ...Option) 
 		return nil, os.ErrNotExist
 	}
 	return headers, errors.WithStack(err)
+}
+
+// Authoritative returns the shared final tier of a tiered cache, so artifacts
+// too large for local tiers can be written and read without filling them.
+// Other caches are already authoritative and are returned unchanged.
+func Authoritative(c Cache) Cache {
+	var caches []Cache
+	switch t := c.(type) {
+	case Tiered:
+		caches = t.caches
+	case *Tiered:
+		if t != nil {
+			caches = t.caches
+		}
+	}
+	if len(caches) == 0 {
+		return c
+	}
+	return authoritativeCache{Cache: caches[len(caches)-1], tier: len(caches) - 1}
 }
 
 // StatAuthoritative stats the authoritative tier when the cache is tiered,

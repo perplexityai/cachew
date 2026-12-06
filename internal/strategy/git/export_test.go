@@ -78,3 +78,8 @@ func (s *Strategy) LockSnapshotForTest(upstream string) func() {
 	mu.Lock()
 	return mu.Unlock
 }
+
+// RestoreMirrorSnapshot exports the pod-bootstrap restore for tests.
+func (s *Strategy) RestoreMirrorSnapshot(ctx context.Context, repo *gitclone.Repository) error {
+	return s.tryRestoreSnapshot(ctx, repo)
+}
