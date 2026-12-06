@@ -446,8 +446,11 @@ func runTarZstdPipeline(ctx context.Context, tarArgs []string, threads int, w io
 	tarCmd.Stdout = pw
 	tarCmd.Stderr = &tarStderr
 
+	// exec reports zstd's broken pipe, not the write error that caused it,
+	// so record that error to name the root cause.
+	out := &firstErrorWriter{w: w}
 	zstdCmd.Stdin = pr
-	zstdCmd.Stdout = w
+	zstdCmd.Stdout = out
 	zstdCmd.Stderr = &zstdStderr
 
 	if err := tarCmd.Start(); err != nil {
@@ -467,6 +470,9 @@ func runTarZstdPipeline(ctx context.Context, tarArgs []string, threads int, w io
 	zstdErr := zstdCmd.Wait()
 
 	var errs []error
+	if out.err != nil {
+		errs = append(errs, errors.Wrap(out.err, "write archive"))
+	}
 	if tarErr != nil {
 		errs = append(errs, errors.Errorf("tar failed: %w: %s", tarErr, tarStderr.String()))
 	}
@@ -474,4 +480,19 @@ func runTarZstdPipeline(ctx context.Context, tarArgs []string, threads int, w io
 		errs = append(errs, errors.Errorf("zstd failed: %w: %s", zstdErr, zstdStderr.String()))
 	}
 	return errors.Join(errs...)
+}
+
+// firstErrorWriter remembers the first error returned by w. exec writes to it
+// from one goroutine and Wait returns only after that goroutine finishes.
+type firstErrorWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (f *firstErrorWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err != nil && f.err == nil {
+		f.err = err
+	}
+	return n, err //nolint:wrapcheck // Callers match the underlying write error.
 }

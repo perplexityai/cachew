@@ -853,3 +853,13 @@ func (t Tiered) ListNamespaces(ctx context.Context) ([]string, error) {
 	sort.Strings(namespaces)
 	return namespaces, nil
 }
+
+// cancelError keeps context.Canceled in the chain for callers that test for it
+// and adds the cancel cause, which is what explains a failed write.
+func cancelError(ctx context.Context) error {
+	err := ctx.Err()
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
+		return errors.Join(err, cause)
+	}
+	return errors.WithStack(err)
+}

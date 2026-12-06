@@ -580,6 +580,7 @@ type s3Writer struct {
 	errCh     chan error
 	uploadErr error
 	closed    bool
+	aborted   bool
 }
 
 func (w *s3Writer) Write(p []byte) (int, error) {
@@ -600,6 +601,7 @@ func (w *s3Writer) Write(p []byte) (int, error) {
 }
 
 func (w *s3Writer) Abort(err error) error {
+	w.aborted = true
 	w.cancel(err)
 	return w.Close()
 }
@@ -631,15 +633,31 @@ func (w *s3Writer) Close() error {
 	// the stale-companion fallback and become readable. Cleanup failures
 	// propagate to the caller: a tagged object left behind would become
 	// readable once it ages past the grace window.
+	// An explicit Abort already reports its own cause; a write cancelled from
+	// outside, such as by a failed sibling tier, must not read as committed.
 	if w.ctx.Err() != nil {
-		return w.removeUncommitted()
+		if w.aborted {
+			return w.removeUncommitted()
+		}
+		return errors.Join(cancelError(w.ctx), w.removeUncommitted())
 	}
 	metaHeaders := make(http.Header)
 	metaHeaders.Set(ETagKey, w.headers.Get(ETagKey))
 	if err := w.s3.writeMeta(w.ctx, w.namespace, w.key, s3Meta{Headers: metaHeaders, ExpiresAt: w.expiresAt, Tag: w.tag}); err != nil {
-		return errors.Join(err, w.removeUncommitted())
+		return errors.Join(withCancelCause(w.ctx, err), w.removeUncommitted())
 	}
 	return nil
+}
+
+// withCancelCause adds ctx's error and cause to err when the request failed
+// because ctx was cancelled. minio-go may report either one or neither, and
+// callers test for both: context.Canceled, and the cause that names the
+// failure.
+func withCancelCause(ctx context.Context, err error) error {
+	if ctx.Err() == nil || (errors.Is(err, ctx.Err()) && errors.Is(err, context.Cause(ctx))) {
+		return err
+	}
+	return errors.Join(err, cancelError(ctx))
 }
 
 // removeUncommitted deletes the data object after its upload succeeded but
@@ -702,7 +720,7 @@ func (w *s3Writer) upload(pr *io.PipeReader, r io.Reader) {
 		opts,
 	)
 	if err != nil {
-		uploadErr = errors.Errorf("failed to put object: %w", err)
+		uploadErr = errors.Errorf("failed to put object: %w", withCancelCause(w.ctx, err))
 		w.errCh <- uploadErr
 		return
 	}

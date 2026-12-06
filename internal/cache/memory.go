@@ -1024,9 +1024,9 @@ func (w *memoryWriter) Close() error {
 	}
 	w.closed = true
 	defer w.releaseReservation()
-	if err := w.ctx.Err(); err != nil {
+	if w.ctx.Err() != nil {
 		w.discard()
-		return errors.Wrap(err, "create operation cancelled")
+		return errors.Wrap(cancelError(w.ctx), "create operation cancelled")
 	}
 	if w.discarded {
 		return nil

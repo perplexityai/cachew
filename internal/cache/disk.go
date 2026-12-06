@@ -616,10 +616,10 @@ func (w *diskWriter) Close() error {
 		return errors.Errorf("failed to close file: %w", err)
 	}
 
-	// Check if context was cancelled
-	if err := w.ctx.Err(); err != nil {
-		// Clean up temp file and abort
-		return errors.Join(errors.Wrap(err, "create operation cancelled"), os.Remove(w.tempPath))
+	// The cause names the failure that aborted the write, such as another
+	// tier running out of space, where Err would only say "canceled".
+	if w.ctx.Err() != nil {
+		return errors.Join(errors.Wrap(cancelError(w.ctx), "create operation cancelled"), os.Remove(w.tempPath))
 	}
 
 	// Ensure directory exists (eviction may have removed it)

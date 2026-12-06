@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -179,6 +180,36 @@ func TestS3AbortedWriteNeverBecomesReadable(t *testing.T) {
 	assert.IsError(t, err, os.ErrNotExist)
 	_, err = s.client.StatObject(ctx, s.config.Bucket, objectName, minio.StatObjectOptions{})
 	assert.Error(t, err)
+}
+
+// TestS3CancelAfterUploadReportsFailure covers a write cancelled from
+// outside, such as by a failed sibling tier, after its data object landed:
+// Close must report the cause, because callers treat nil as committed.
+func TestS3CancelAfterUploadReportsFailure(t *testing.T) {
+	s := newS3(t)
+	defer s.Close()
+
+	ctx := t.Context()
+	key := NewKey("cancelled-after-upload")
+	w, err := s.Create(ctx, key, nil, time.Hour)
+	assert.NoError(t, err)
+	_, err = w.Write([]byte("data"))
+	assert.NoError(t, err)
+	sw := w.(*s3Writer)
+	assert.NoError(t, sw.pipe.Close())
+	// Wait for the upload to finish, then hand its result back to Close.
+	assert.NoError(t, <-sw.errCh)
+	sw.errCh <- nil
+	objectName := s.keyToPath(s.namespace, key)
+
+	full := errors.New("disk tier full")
+	sw.cancel(full)
+	err = w.Close()
+
+	assert.True(t, errors.Is(err, full), "want the cancel cause, got %v", err)
+	assert.True(t, errors.Is(err, context.Canceled), "want context.Canceled, got %v", err)
+	_, err = s.client.StatObject(ctx, s.config.Bucket, objectName, minio.StatObjectOptions{})
+	assert.Equal(t, s3ErrNoSuchKey, minio.ToErrorResponse(err).Code, "the uncommitted data object must be removed: %v", err)
 }
 
 // TestS3AbortSparesConcurrentWrite verifies that an aborted
